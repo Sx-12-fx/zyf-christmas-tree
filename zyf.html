@@ -54,8 +54,9 @@
 
 const TAU = Math.PI * 2;
 
-/* 署名，改这一处即可 */
+/* 署名与主标题，改这两处即可 */
 const SIGN = 'zyf';
+const TITLE = '臭乐乐天天开心';
 
 /* ---------------- 相机 / 场景参数（与原版一致） ---------------- */
 const CAM_DIST   = 13;
@@ -211,11 +212,14 @@ function makeTextLayer() {
   if (portrait) fs = Math.min(fs, Math.round(W * 0.062));
   fs = Math.max(14, fs);
 
-  const font = 'px "Monotype Corsiva", "Segoe Script", "Brush Script MT", "Lucida Handwriting", cursive';
+  const isCJK = /[^\x00-\x7F]/.test(TITLE);
+  const font = isCJK
+    ? 'px "KaiTi", "STKaiti", "Kaiti SC", "Noto Serif CJK SC", "Songti SC", "Microsoft YaHei", "PingFang SC", sans-serif'
+    : 'px "Monotype Corsiva", "Segoe Script", "Brush Script MT", "Lucida Handwriting", cursive';
   t.textBaseline = 'top';
 
   t.font = fs + font;
-  const tw = t.measureText('Merry Christmas').width;
+  const tw = t.measureText(TITLE).width;
 
   let x, y1;
   if (portrait) {
@@ -229,7 +233,7 @@ function makeTextLayer() {
   t.fillStyle = 'rgba(255,255,255,0.96)';
   t.shadowColor = 'rgba(160,205,255,0.65)';
   t.shadowBlur = fs * 0.42;
-  t.fillText('Merry Christmas', x, y1);
+  t.fillText(TITLE, x, y1);
 
   const fs2 = Math.round(fs * 0.78);
   t.font = fs2 + 'px "KaiTi", "STKaiti", "Kaiti SC", "Microsoft YaHei", "PingFang SC", "Monotype Corsiva", cursive';
