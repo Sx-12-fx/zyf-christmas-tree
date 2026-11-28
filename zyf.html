@@ -1,0 +1,468 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'%3E%3Ctext y='78' font-size='80'%3E%F0%9F%8E%84%3C/text%3E%3C/svg%3E">
+<title>Merry Christmas · 3D 旋转圣诞树</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; height: 100%; width: 100%;
+    background: #000; overflow: hidden; touch-action: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    cursor: grab;
+  }
+  body.dragging { cursor: grabbing; }
+  canvas { position: fixed; inset: 0; display: block; width: 100%; height: 100%; }
+  #gl { z-index: 1; background: #000; }
+  #fx { z-index: 2; pointer-events: none; }
+  .vignette {
+    position: fixed; inset: 0; z-index: 3; pointer-events: none;
+    background: radial-gradient(ellipse 70% 60% at 50% 58%, rgba(0,0,0,0) 42%, rgba(0,0,0,.62) 100%);
+  }
+  .hint {
+    position: fixed; left: 50%; bottom: max(22px, env(safe-area-inset-bottom));
+    transform: translateX(-50%); z-index: 4; pointer-events: none; user-select: none;
+    color: rgba(205,224,255,.62); font-size: 13px; letter-spacing: .12em; white-space: nowrap;
+    text-shadow: 0 0 10px rgba(0,0,0,.85);
+    transition: opacity 1s ease;
+  }
+  .hint.hide { opacity: 0; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="fx"></canvas>
+<div class="vignette"></div>
+<div class="hint" id="hint">拖动旋转 · 滚轮缩放</div>
+
+<script>
+(function () {
+'use strict';
+
+/* =====================================================================
+   Pygame 版 3D 圣诞树 → 浏览器 Canvas 移植版
+   粒子算法与原 tree.py 一致：
+     螺旋灯带(70%) + 填充粒子(30%) 的树体、地面光环、空中星点、
+     树顶 3D 爱心、前景 2D 大雪花、绕轴旋转 + 俯视透视投影
+   渲染：Uint32 像素缓冲 + 深度缓冲，省掉每帧 5 万点排序
+   ===================================================================== */
+
+const TAU = Math.PI * 2;
+
+/* 署名，改这一处即可 */
+const SIGN = 'zyf';
+
+/* ---------------- 相机 / 场景参数（与原版一致） ---------------- */
+const CAM_DIST   = 13;
+const CAM_HEIGHT = 6.0;
+const PITCH      = -0.25;
+const TREE_HEIGHT = 12.0;
+
+const N_TREE   = 50000;
+const N_GROUND = 4000;
+const N_STAR   = 1200;
+const N_HEART  = 1000;
+const SNOW2D   = 12;
+
+const SPIN = 0.0045;
+
+const randint = (a, b) => a + Math.floor(Math.random() * (b - a + 1));
+const uniform = (a, b) => a + Math.random() * (b - a);
+function gauss(mu, sigma) {
+  let u = 0, v = 0;
+  while (u === 0) u = Math.random();
+  while (v === 0) v = Math.random();
+  return mu + sigma * Math.sqrt(-2 * Math.log(u)) * Math.cos(TAU * v);
+}
+
+/* ---------------- 生成点云 ---------------- */
+const X = [], Y = [], Z = [], CR = [], CG = [], CB = [];
+const add = (x, y, z, r, g, b) => { X.push(x); Y.push(y); Z.push(z); CR.push(r); CG.push(g); CB.push(b); };
+
+function genTree() {
+  const loops = 9;
+  const spiralN = Math.floor(N_TREE * 0.7);
+
+  for (let i = 0; i < spiralN; i++) {
+    const u = Math.random();
+    const h = Math.pow(u, 1.6);
+    const y = TREE_HEIGHT * h + 0.2;
+
+    let base_r = Math.pow(1 - h, 1.1) * 3.2;
+    const branch_wave = Math.max(0, Math.sin((h * 5.8 + 0.15) * TAU));
+    base_r *= 1 + 0.65 * branch_wave;
+
+    const t = u * loops * TAU;
+    const angle = t + uniform(-0.22, 0.22);
+    const r = base_r * uniform(0.85, 1.08);
+
+    const x = Math.cos(angle) * r;
+    const z = Math.sin(angle) * r;
+
+    let mid = 1 - Math.abs(h - 0.55) * 1.5;
+    if (mid < 0.15) mid = 0.15;
+    let g = 155 + Math.floor(90 * mid);
+    let b = 185 + Math.floor(70 * mid);
+    g = Math.min(255, g + randint(-15, 20));
+    b = Math.min(255, b + randint(-15, 35));
+
+    if (Math.random() < 0.08) {
+      g = 255 - randint(0, 35);
+      b = Math.min(255, 230 + randint(0, 25));
+    }
+    add(x, y, z, 255, g, b);
+  }
+
+  const fillN = N_TREE - spiralN;
+  for (let i = 0; i < fillN; i++) {
+    const h = Math.pow(Math.random(), 1.9);
+    const y = TREE_HEIGHT * h + 0.2 + uniform(-0.08, 0.08);
+
+    let base_r = Math.pow(1 - h, 1.1) * 4.3;
+    const branch_wave = Math.max(0, Math.sin((h * 5.8 + 0.15) * TAU));
+    base_r *= 1 + 0.65 * branch_wave;
+
+    const r = base_r * Math.sqrt(Math.random());
+    const angle = Math.random() * TAU;
+    const x = Math.cos(angle) * r + uniform(-0.08, 0.08);
+    const z = Math.sin(angle) * r + uniform(-0.08, 0.08);
+
+    add(x, y, z, 255, randint(165, 225), randint(190, 250));
+  }
+}
+
+function genGround() {
+  const rings = [4.6, 6.0, 7.4, 8.8, 10.2, 11.4];
+  for (let i = 0; i < N_GROUND; i++) {
+    const ring = rings[Math.floor(Math.random() * rings.length)];
+    const r = gauss(ring, 0.3);
+    const theta = Math.random() * TAU;
+    const x = Math.cos(theta) * r;
+    const z = Math.sin(theta) * r;
+    const c = Math.random() < 0.15 ? randint(235, 255) : randint(190, 235);
+    add(x, -0.25, z, c, c, 255);
+  }
+}
+
+function genStars() {
+  for (let i = 0; i < N_STAR; i++) {
+    const x = uniform(-18, 18);
+    const z = uniform(-18, 18);
+    const y = uniform(3, 18);
+    const base = randint(215, 255);
+    add(x, y, z, base, base, 255);
+  }
+}
+
+function genHeart() {
+  const scale = 0.9;
+  const topY = TREE_HEIGHT + 0.05;
+  const target = N_TREE + N_GROUND + N_STAR + N_HEART;
+  let guard = 0;
+  while (X.length < target && guard < N_HEART * 60) {
+    guard++;
+    const x = uniform(-1.3, 1.3);
+    const y = uniform(-1.4, 1.4);
+    const f = Math.pow(x * x + y * y - 1, 3) - x * x * Math.pow(y, 3);
+    if (f <= 0) {
+      const wx = x * scale * 0.8;
+      const wy = topY + (y + 1) * scale * 0.5;
+      const wz = uniform(-0.18, 0.18);
+      const dist = Math.hypot(x, y);
+      const factor = Math.max(0.35, 1.15 - 0.5 * dist);
+      let g = Math.floor(130 * factor + 80);
+      let b = Math.floor(190 * factor + 70);
+      g = Math.max(120, Math.min(255, g));
+      b = Math.max(120, Math.min(255, b));
+      add(wx, wy, wz, 255, g, b);
+    }
+  }
+}
+
+genTree();
+genGround();
+genStars();
+genHeart();
+
+const N = X.length;
+const PX = new Float32Array(X), PY = new Float32Array(Y), PZ = new Float32Array(Z);
+const R8 = new Uint8Array(CR), G8 = new Uint8Array(CG), B8 = new Uint8Array(CB);
+
+/* ---------------- 画布与像素缓冲 ---------------- */
+const glc = document.getElementById('gl');
+const fxc = document.getElementById('fx');
+const g2 = glc.getContext('2d', { alpha: false });
+const f2 = fxc.getContext('2d');
+
+let W = 0, H = 0, S = 1, FIT = 1, img = null, buf32 = null, textLayer = null, zbuf = null;
+
+function makeTextLayer() {
+  const c = document.createElement('canvas');
+  c.width = W; c.height = H;
+  const t = c.getContext('2d');
+
+  const portrait = (W / H) < 1.0;
+  let fs = Math.round(45 * S);
+  if (portrait) fs = Math.min(fs, Math.round(W * 0.062));
+  fs = Math.max(14, fs);
+
+  const font = 'px "Monotype Corsiva", "Segoe Script", "Brush Script MT", "Lucida Handwriting", cursive';
+  t.textBaseline = 'top';
+
+  t.font = fs + font;
+  const tw = t.measureText('Merry Christmas').width;
+
+  let x, y1;
+  if (portrait) {
+    x = Math.max(8, Math.round((W - tw) / 2));
+    y1 = Math.round(H * 0.035);
+  } else {
+    x = Math.round(40 * S);
+    y1 = Math.round(H / 3);
+  }
+
+  t.fillStyle = 'rgba(255,255,255,0.96)';
+  t.shadowColor = 'rgba(160,205,255,0.65)';
+  t.shadowBlur = fs * 0.42;
+  t.fillText('Merry Christmas', x, y1);
+
+  const fs2 = Math.round(fs * 0.78);
+  t.font = fs2 + 'px "KaiTi", "STKaiti", "Kaiti SC", "Microsoft YaHei", "PingFang SC", "Monotype Corsiva", cursive';
+  t.fillStyle = 'rgba(226,238,255,0.92)';
+  t.shadowColor = 'rgba(160,205,255,0.55)';
+  t.shadowBlur = fs2 * 0.4;
+  const tw2 = t.measureText(SIGN).width;
+  const x2 = portrait ? Math.round((W - tw2) / 2) : x + Math.round(fs * 0.25);
+  t.fillText(SIGN, x2, y1 + Math.round(fs * 1.1));
+
+  return c;
+}
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  let w = Math.round(window.innerWidth * dpr);
+  let h = Math.round(window.innerHeight * dpr);
+
+  const MAXP = 1600 * 900 * 1.5;
+  if (w * h > MAXP) {
+    const k = Math.sqrt(MAXP / (w * h));
+    w = Math.round(w * k); h = Math.round(h * k);
+  }
+
+  W = Math.max(320, w); H = Math.max(240, h);
+  S = H / 900;
+  FIT = (W / H) < 1 ? 0.9 : 1;
+
+  glc.width = W; glc.height = H;
+  fxc.width = W; fxc.height = H;
+
+  img = g2.createImageData(W, H);
+  buf32 = new Uint32Array(img.data.buffer);
+  zbuf = new Float32Array(W * H);
+  textLayer = makeTextLayer();
+}
+
+/* ---------------- 前景雪花 ---------------- */
+let flakes = [];
+function respawn(f) {
+  f.x = uniform(0, 1600);
+  f.y = uniform(-80, -10);
+  f.r = uniform(10, 16);
+  f.v = uniform(30, 45);
+  const travel = 900 + 80 - f.y;
+  f.life = travel / f.v;
+  f.max = f.life;
+}
+function initSnow() {
+  flakes = [];
+  for (let i = 0; i < SNOW2D; i++) {
+    const f = {};
+    respawn(f);
+    f.y = uniform(-80, 900);
+    flakes.push(f);
+  }
+}
+function updSnow(dt) {
+  for (const f of flakes) {
+    f.y += f.v * dt;
+    f.life -= dt;
+    if (f.life <= 0 || f.y > 900 + 60) respawn(f);
+  }
+}
+
+/* ---------------- 投影 + 像素写入 ---------------- */
+function put(p, zp, r, g, b) {
+  if (zp <= zbuf[p]) {
+    zbuf[p] = zp;
+    /* Uint32 视图为小端：字节序 R,G,B,A → 数值形如 0xAABBGGRR */
+    buf32[p] = 0xFF000000 | (b << 16) | (g << 8) | r;
+  }
+}
+
+const RETINA = Math.min(window.devicePixelRatio || 1, 2);
+
+let angle = 0, zoom = 1, dragVel = 0;
+let last = performance.now();
+
+function render() {
+  const cosA = Math.cos(angle), sinA = Math.sin(angle);
+  const cosP = Math.cos(PITCH), sinP = Math.sin(PITCH);
+  const F = H * 0.63 * zoom * FIT;
+  const cx = W * 0.5, cy = H * 0.5;
+
+  buf32.fill(0xFF000000);
+  zbuf.fill(1e9);
+
+  for (let i = 0; i < N; i++) {
+    const x = PX[i], y = PY[i], z = PZ[i];
+
+    const xz = x * cosA - z * sinA;
+    const zz = x * sinA + z * cosA;
+    const yp = y * cosP - zz * sinP;
+    const zp = y * sinP + zz * cosP + CAM_DIST;
+    if (zp <= 0.1) continue;
+
+    const yy = yp - CAM_HEIGHT;
+    const f = F / zp;
+    const sx = cx + xz * f;
+    const sy = cy - yy * f;
+    if (sx < 0 || sy < 0 || sx >= W - 1 || sy >= H - 1) continue;
+
+    const px = sx | 0, py = sy | 0;
+    const p = py * W + px;
+
+    const r = R8[i], gg = G8[i], bb = B8[i];
+
+    let rad = Math.floor((3.6 - zp * 0.13) * S);
+    if (rad > 2) rad = 2;
+
+    if (rad <= 0) {
+      put(p, zp, r, gg, bb);
+    } else if (rad === 1) {
+      put(p, zp, r, gg, bb);
+      put(p - 1, zp, r, gg, bb);
+      put(p + 1, zp, r, gg, bb);
+      put(p - W, zp, r, gg, bb);
+      put(p + W, zp, r, gg, bb);
+    } else {
+      put(p, zp, r, gg, bb);
+      put(p - 1, zp, r, gg, bb);
+      put(p + 1, zp, r, gg, bb);
+      put(p - W, zp, r, gg, bb);
+      put(p + W, zp, r, gg, bb);
+      put(p - W - 1, zp, r, gg, bb);
+      put(p - W + 1, zp, r, gg, bb);
+      put(p + W - 1, zp, r, gg, bb);
+      put(p + W + 1, zp, r, gg, bb);
+      put(p - 2, zp, r, gg, bb);
+      put(p + 2, zp, r, gg, bb);
+      put(p - 2 * W, zp, r, gg, bb);
+      put(p + 2 * W, zp, r, gg, bb);
+    }
+  }
+
+  g2.putImageData(img, 0, 0);
+
+  f2.clearRect(0, 0, W, H);
+  if (textLayer) f2.drawImage(textLayer, 0, 0);
+
+  for (const fl of flakes) {
+    const x = (fl.x / 1600) * W;
+    const y = fl.y * S;
+    const rad = fl.r * S;
+    if (y + rad < -10 || y - rad > H + 10) continue;
+    const ph = fl.max > 0 ? fl.life / fl.max : 0;
+    const a = ph > 0.3 ? 1 : Math.max(0, ph / 0.3);
+    if (a <= 0) continue;
+
+    const grad = f2.createRadialGradient(x, y, 0, x, y, rad * 1.35);
+    grad.addColorStop(0, 'rgba(255,255,255,' + (0.9 * a).toFixed(3) + ')');
+    grad.addColorStop(0.32, 'rgba(232,244,255,' + (0.42 * a).toFixed(3) + ')');
+    grad.addColorStop(1, 'rgba(190,220,255,0)');
+    f2.fillStyle = grad;
+    f2.beginPath();
+    f2.arc(x, y, rad * 1.35, 0, TAU);
+    f2.fill();
+
+    f2.fillStyle = 'rgba(255,255,255,' + (0.85 * a).toFixed(3) + ')';
+    f2.beginPath();
+    f2.arc(x, y, rad * 0.34, 0, TAU);
+    f2.fill();
+  }
+}
+
+function loop(now) {
+  const dtMs = Math.min(50, now - last);
+  last = now;
+
+  angle += SPIN * (dtMs / 16.667) + dragVel;
+  dragVel *= 0.92;
+  if (Math.abs(dragVel) < 1e-5) dragVel = 0;
+
+  updSnow(dtMs / 1000);
+  render();
+  requestAnimationFrame(loop);
+}
+
+/* ---------------- 交互 ---------------- */
+const hint = document.getElementById('hint');
+setTimeout(() => hint.classList.add('hide'), 4200);
+
+let dragging = false, lastX = 0;
+window.addEventListener('pointerdown', e => {
+  dragging = true; lastX = e.clientX;
+  document.body.classList.add('dragging');
+  hint.classList.add('hide');
+});
+window.addEventListener('pointermove', e => {
+  if (!dragging) return;
+  const dx = e.clientX - lastX;
+  lastX = e.clientX;
+  const d = dx * 0.0075;
+  angle += d;
+  dragVel = d * 0.55;
+});
+const endDrag = () => { dragging = false; document.body.classList.remove('dragging'); };
+window.addEventListener('pointerup', endDrag);
+window.addEventListener('pointercancel', endDrag);
+window.addEventListener('wheel', e => {
+  e.preventDefault();
+  zoom *= 1 - e.deltaY * 0.0012;
+  zoom = Math.max(0.62, Math.min(2.4, zoom));
+  hint.classList.add('hide');
+}, { passive: false });
+
+let pinchDist = 0;
+window.addEventListener('touchmove', e => {
+  if (e.touches.length === 2) {
+    const dx = e.touches[0].clientX - e.touches[1].clientX;
+    const dy = e.touches[0].clientY - e.touches[1].clientY;
+    const d = Math.hypot(dx, dy);
+    if (pinchDist) {
+      zoom *= d / pinchDist;
+      zoom = Math.max(0.62, Math.min(2.4, zoom));
+    }
+    pinchDist = d;
+  }
+}, { passive: true });
+window.addEventListener('touchend', () => { pinchDist = 0; });
+
+let rt = null;
+window.addEventListener('resize', () => {
+  clearTimeout(rt);
+  rt = setTimeout(resize, 180);
+});
+
+resize();
+initSnow();
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
